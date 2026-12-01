@@ -995,17 +995,11 @@ def main() -> None:
         st.session_state["output_dir_widget"] = _pending_output
 
     output_dir_input = st.sidebar.text_input("Output directory", key="output_dir_widget")
-    if TK_AVAILABLE:
-        if st.sidebar.button("Browse Output Folder", key="browse_output_v508"):
-            selected_output = browse_folder_dialog(output_dir_input)
-            if selected_output:
-                st.session_state["_pending_output_dir"] = selected_output
-                st.rerun()
-    else:
-        st.sidebar.caption(
-            "Native folder picker isn't available on this server. Type a path above, "
-            "or use 'Download all reports (ZIP)' to save to your own computer."
-        )
+    if st.sidebar.button("Browse Output Folder", key="browse_output_v508"):
+        selected_output = browse_folder_dialog(output_dir_input)
+        if selected_output:
+            st.session_state["_pending_output_dir"] = selected_output
+            st.rerun()
     if st.sidebar.button("Reset output to default", key="reset_output_v805"):
         st.session_state["_pending_output_dir"] = default_output
         st.rerun()
