@@ -1000,9 +1000,6 @@ def main() -> None:
         if selected_output:
             st.session_state["_pending_output_dir"] = selected_output
             st.rerun()
-    if st.sidebar.button("Reset output to default", key="reset_output_v805"):
-        st.session_state["_pending_output_dir"] = default_output
-        st.rerun()
 
     st.sidebar.markdown("---")
     st.sidebar.header("OPERATION MODE")
