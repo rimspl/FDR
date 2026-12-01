@@ -1,0 +1,7 @@
+[server]
+headless = true
+# Allow larger database/model uploads from the browser (MB). Default is 200.
+maxUploadSize = 1024
+
+[browser]
+gatherUsageStats = false
