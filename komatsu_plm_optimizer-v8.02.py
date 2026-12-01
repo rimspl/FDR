@@ -28,7 +28,6 @@ import io
 import json
 import os
 import sqlite3
-import subprocess
 import sys
 import tempfile
 import zipfile
@@ -41,13 +40,6 @@ import pandas as pd
 import plotly.express as px
 import plotly.graph_objects as go
 import streamlit as st
-
-try:
-    import tkinter as tk  # noqa: F401
-    from tkinter import filedialog  # noqa: F401
-    TK_AVAILABLE = True
-except Exception:
-    TK_AVAILABLE = False
 
 
 MODULE_PATH = Path(__file__).parent / "haulage_optimization_engine-v8.0.py"
@@ -802,59 +794,26 @@ def write_report_bundle(
     return written
 
 
-_BROWSE_DIALOG_SCRIPT = r"""
-import sys
-import tkinter as tk
-from tkinter import filedialog
+def build_reports_zip(output_dir: str | Path, filenames: list[str]) -> bytes | None:
+    """Return a ZIP archive of the report files on disk, or None if none exist.
 
-mode, start = sys.argv[1], sys.argv[2]
-root = tk.Tk()
-root.withdraw()
-root.attributes("-topmost", True)
-try:
-    if mode == "folder":
-        selected = filedialog.askdirectory(title="Select folder", initialdir=start)
-    else:
-        selected = filedialog.askopenfilename(title="Select file", initialdir=start)
-finally:
-    root.destroy()
-print(selected or "")
-"""
-
-
-def browse_folder_dialog(current_path: str) -> str | None:
-    """Open a native folder picker in a CHILD process.
-
-    Tkinter cannot run on Streamlit's worker thread (it raises "main thread is not
-    in main loop" and can kill the interpreter). A child process has its own main
-    thread, so the dialog works and any failure stays contained to the child.
-    This browses the machine that runs the server.
+    Used by the "Download all reports (ZIP)" button. The native "Browse Output
+    Folder" dialog cannot open on a remote/cloud server (it would need a desktop
+    on the host), so a browser download is the reliable way for a visitor to save
+    the reports to their own computer.
     """
-    if not TK_AVAILABLE:
+    if not filenames:
         return None
-
-    start = os.getcwd()
-    if current_path:
-        candidate = Path(current_path)
-        start = str(candidate if candidate.is_dir() else candidate.parent)
-        if not Path(start).exists():
-            start = os.getcwd()
-
-    try:
-        proc = subprocess.run(
-            [sys.executable, "-c", _BROWSE_DIALOG_SCRIPT, "folder", start],
-            capture_output=True,
-            text=True,
-            timeout=300,
-        )
-    except Exception:
-        return None
-
-    if proc.returncode != 0:
-        return None
-
-    lines = [ln.strip() for ln in (proc.stdout or "").splitlines() if ln.strip()]
-    return lines[-1] if lines else None
+    base = Path(output_dir)
+    buf = io.BytesIO()
+    added = 0
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
+        for name in filenames:
+            fp = base / name
+            if fp.exists():
+                zf.write(fp, arcname=name)
+                added += 1
+    return buf.getvalue() if added else None
 
 
 def build_action_plan(df: pd.DataFrame) -> pd.DataFrame:
@@ -988,18 +947,7 @@ def main() -> None:
     if "output_dir_widget" not in st.session_state:
         st.session_state["output_dir_widget"] = default_output
 
-    # Apply a value chosen by Browse/Reset BEFORE the text field is created, so
-    # writing the widget key does not raise (Streamlit forbids it afterwards).
-    _pending_output = st.session_state.pop("_pending_output_dir", None)
-    if _pending_output:
-        st.session_state["output_dir_widget"] = _pending_output
-
     output_dir_input = st.sidebar.text_input("Output directory", key="output_dir_widget")
-    if st.sidebar.button("Browse Output Folder", key="browse_output_v508"):
-        selected_output = browse_folder_dialog(output_dir_input)
-        if selected_output:
-            st.session_state["_pending_output_dir"] = selected_output
-            st.rerun()
 
     st.sidebar.markdown("---")
     st.sidebar.header("OPERATION MODE")
@@ -1151,6 +1099,24 @@ def main() -> None:
             st.success(f"Data loaded (Mode: {op_mode})")
         except Exception as e:
             st.error(f"Load failed: {e}")
+
+    # Reports are written automatically on Load/Refresh. Offer them as a single ZIP
+    # download. This replaces the native "Browse Output Folder" button, which cannot
+    # open on a remote/cloud server (it would need a desktop on the host machine).
+    _zip_bytes = build_reports_zip(
+        st.session_state.get("_reports_dir") or output_dir_input,
+        st.session_state.get("_reports_written") or [],
+    )
+    if _zip_bytes is not None:
+        st.sidebar.download_button(
+            "Download all reports (ZIP)",
+            data=_zip_bytes,
+            file_name="fdr_reports.zip",
+            mime="application/zip",
+            key="sidebar_reports_zip",
+        )
+    else:
+        st.sidebar.caption("Load data to generate reports, then download them here as a ZIP.")
 
     # v8.03: model-status banner. Kept outside the Load/Refresh handler so it is
     # persistent across tab switches and reruns, not transient to the click.
@@ -1931,21 +1897,15 @@ def main() -> None:
             with st.expander("Saved report files", expanded=False):
                 for _fname in _files:
                     st.write(f"• {_fname}")
-            try:
-                _buf = io.BytesIO()
-                with zipfile.ZipFile(_buf, "w", zipfile.ZIP_DEFLATED) as _zf:
-                    for _fname in _files:
-                        _fp = Path(_wdir) / _fname
-                        if _fp.exists():
-                            _zf.write(_fp, arcname=_fname)
+            _zip_bytes_main = build_reports_zip(_wdir, _files)
+            if _zip_bytes_main is not None:
                 st.download_button(
                     "Download all reports (ZIP)",
-                    data=_buf.getvalue(),
+                    data=_zip_bytes_main,
                     file_name="fdr_reports.zip",
                     mime="application/zip",
+                    key="main_reports_zip",
                 )
-            except Exception:
-                pass
 
     st.sidebar.markdown("---")
     st.sidebar.caption("v8.02: TKPH calculation updated to Michelin Real Site formula (Qm × Vm × K1 × K2).")
