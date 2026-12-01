@@ -3,5 +3,6 @@ pandas
 numpy
 plotly
 xgboost
+scikit-learn
 optuna
 POT

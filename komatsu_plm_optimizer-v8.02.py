@@ -967,7 +967,15 @@ def main() -> None:
             df = load_data(db_path_input)
             model = None
             if model_path_input and os.path.exists(model_path_input):
-                model = load_model(model_path_input)
+                try:
+                    model = load_model(model_path_input)
+                    st.session_state.pop("_model_load_error", None)
+                except Exception as _model_err:
+                    # A model problem (e.g. a missing optional dependency) must never
+                    # block the data load. Continue without a model: throughput then
+                    # falls back to the measured cycle identity.
+                    st.session_state["_model_load_error"] = str(_model_err)
+                    model = None
 
             df_aligned = df
             physics_summary = {}
@@ -1052,9 +1060,11 @@ def main() -> None:
                         physics_summary[f'{col}_sum'] = float(pd.to_numeric(df[col], errors="coerce").sum())
                 st.session_state['physics_summary'] = physics_summary
 
-            # Cache heavy computations in session state after Load/Refresh
+            # Cache heavy computations in session state after Load/Refresh.
+            # This runs even when no model is available: predict_tph() then uses the
+            # measured cycle identity instead of a model prediction.
             physics_summary = st.session_state.get('physics_summary')
-            if model is not None and df is not None:
+            if df is not None:
                 with st.spinner("Computing TPH predictions..."):
                     tph_series = predict_tph(model, df)
                     df["predicted_tph"] = pd.to_numeric(tph_series, errors="coerce").fillna(0.0)
@@ -1105,16 +1115,21 @@ def main() -> None:
         st.session_state.get("_reports_dir") or output_dir_input,
         st.session_state.get("_reports_written") or [],
     )
-    if _zip_bytes is not None:
-        st.sidebar.download_button(
-            "Download all reports (ZIP)",
-            data=_zip_bytes,
-            file_name="fdr_reports.zip",
-            mime="application/zip",
-            key="sidebar_reports_zip",
-        )
-    else:
-        st.sidebar.caption("Load data to generate reports, then download them here as a ZIP.")
+    st.sidebar.download_button(
+        "Download all reports (ZIP)",
+        data=_zip_bytes or b"",
+        file_name="fdr_reports.zip",
+        mime="application/zip",
+        key="sidebar_reports_zip",
+        disabled=_zip_bytes is None,
+        use_container_width=True,
+        help=(
+            "Load a database first; the reports are generated automatically, "
+            "then this button downloads all of them in one ZIP file."
+            if _zip_bytes is None
+            else "Download all generated reports in one ZIP file."
+        ),
+    )
 
     # v8.03: model-status banner. Kept outside the Load/Refresh handler so it is
     # persistent across tab switches and reruns, not transient to the click.
@@ -1127,6 +1142,14 @@ def main() -> None:
             "(`payload × 60 / total_cycle_time`), not from a model prediction. "
             "The model predates this database schema and must be retrained before "
             "its output can be shown."
+        )
+
+    model_err = st.session_state.get("_model_load_error")
+    if model_err:
+        st.warning(
+            "**Model not applied.** The prediction model could not be loaded: "
+            f"{model_err}. Throughput is computed from the cycle identity "
+            "(`payload × 60 / total_cycle_time`)."
         )
 
     if "df" not in st.session_state:
