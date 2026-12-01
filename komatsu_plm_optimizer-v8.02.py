@@ -943,11 +943,9 @@ def main() -> None:
     else:
         st.sidebar.caption("No model selected — model scoring disabled.")
 
-    default_output = str(Path(__file__).parent / "output")
-    if "output_dir_widget" not in st.session_state:
-        st.session_state["output_dir_widget"] = default_output
-
-    output_dir_input = st.sidebar.text_input("Output directory", key="output_dir_widget")
+    # Reports are written to the app's own output/ folder. The output path is no
+    # longer shown in the sidebar; visitors get the files via the ZIP download.
+    output_dir_input = str(Path(__file__).parent / "output")
 
     st.sidebar.markdown("---")
     st.sidebar.header("OPERATION MODE")
