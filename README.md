@@ -22,6 +22,6 @@ streamlit run komatsu_plm_optimizer-v8.02.py
 
 ## Notes
 - No database is bundled. Visitors upload their own `.db` file.
-- `tkinter` is optional; on Linux it is unavailable and the native folder picker is
-  disabled automatically, so the app runs fine without it.
+- Reports are saved as a single ZIP via **Download all reports (ZIP)**, which works
+  in any browser and needs no native desktop dialog on the server.
 - The cloud filesystem is ephemeral: generated reports regenerate on each load.
