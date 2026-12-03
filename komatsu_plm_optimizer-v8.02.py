@@ -741,8 +741,7 @@ def write_exports(output_dir: Path, ledger: pd.DataFrame, action_plan: pd.DataFr
         json.dump(summary, f, indent=2, default=str)
 
 
-def write_report_bundle(
-    output_dir: Path,
+def build_report_bundle(
     df: pd.DataFrame,
     snap: dict[str, Any],
     ledger: pd.DataFrame,
@@ -750,39 +749,31 @@ def write_report_bundle(
     summary: dict[str, Any],
     op_mode: str,
     source_db: str,
-) -> list[str]:
-    """Write the full dashboard report set automatically on every Load/Refresh.
+) -> dict[str, str]:
+    """Build the full report set IN MEMORY. Nothing is written to disk.
 
     Every value comes from data already computed from the loaded database - nothing
     is invented. Missing values stay missing (e.g. shovels = None when unknown).
-    Returns the list of file names actually written.
+    Returns a mapping of file name -> text content.
     """
-    output_dir.mkdir(parents=True, exist_ok=True)
-    written: list[str] = []
+    files: dict[str, str] = {}
 
-    def _try(name: str, fn) -> None:
-        try:
-            fn()
-            written.append(name)
-        except Exception:
-            pass
+    try:
+        files["kinetic_forensic_ledger_v8.0.csv"] = ledger.to_csv(index=False)
+    except Exception:
+        pass
+    try:
+        files["kinetic_forensic_action_plan_v8.0.csv"] = action_plan.to_csv(index=False)
+    except Exception:
+        pass
+    try:
+        files["kinetic_forensic_summary_v8.0.json"] = json.dumps(
+            summary, indent=2, default=str
+        )
+    except Exception:
+        pass
 
-    _try(
-        "kinetic_forensic_ledger_v8.0.csv",
-        lambda: ledger.to_csv(output_dir / "kinetic_forensic_ledger_v8.0.csv", index=False),
-    )
-    _try(
-        "kinetic_forensic_action_plan_v8.0.csv",
-        lambda: action_plan.to_csv(output_dir / "kinetic_forensic_action_plan_v8.0.csv", index=False),
-    )
-    _try(
-        "kinetic_forensic_summary_v8.0.json",
-        lambda: (output_dir / "kinetic_forensic_summary_v8.0.json").write_text(
-            json.dumps(summary, indent=2, default=str), encoding="utf-8"
-        ),
-    )
-
-    def _fleet_summary() -> None:
+    try:
         shovels = snap.get("shovels")
         row = {
             "source_db": Path(source_db).name if source_db else None,
@@ -798,48 +789,41 @@ def write_report_bundle(
             "total_ton_moved": round(float(snap.get("total_ton_moved", 0.0)), 2),
             "operational_hours": round(float(snap.get("operational_hours", 0.0)), 2),
         }
-        pd.DataFrame([row]).to_csv(output_dir / "fleet_summary.csv", index=False)
-
-    _try("fleet_summary.csv", _fleet_summary)
-
-    # Manifest is written last so it reflects the files that actually succeeded.
-    try:
-        manifest = {
-            "generated_at": datetime.now().isoformat(),
-            "source_db": str(source_db),
-            "op_mode": op_mode,
-            "files": list(written) + ["report_manifest.json"],
-        }
-        (output_dir / "report_manifest.json").write_text(
-            json.dumps(manifest, indent=2, default=str), encoding="utf-8"
-        )
-        written.append("report_manifest.json")
+        files["fleet_summary.csv"] = pd.DataFrame([row]).to_csv(index=False)
     except Exception:
         pass
 
-    return written
+    try:
+        files["report_manifest.json"] = json.dumps(
+            {
+                "generated_at": datetime.now().isoformat(),
+                "source_db": str(source_db),
+                "op_mode": op_mode,
+                "files": list(files) + ["report_manifest.json"],
+            },
+            indent=2,
+            default=str,
+        )
+    except Exception:
+        pass
+
+    return files
 
 
-def build_reports_zip(output_dir: str | Path, filenames: list[str]) -> bytes | None:
-    """Return a ZIP archive of the report files on disk, or None if none exist.
+def build_reports_zip(files: dict[str, str]) -> bytes | None:
+    """Return an in-memory ZIP of the generated report texts, or None if empty.
 
-    Used by the "Download all reports (ZIP)" button. The native "Browse Output
-    Folder" dialog cannot open on a remote/cloud server (it would need a desktop
-    on the host), so a browser download is the reliable way for a visitor to save
-    the reports to their own computer.
+    The app never writes reports to the server filesystem; the ZIP is assembled
+    here and handed to the browser, so a remote/cloud visitor can save the files
+    to their own computer.
     """
-    if not filenames:
+    if not files:
         return None
-    base = Path(output_dir)
     buf = io.BytesIO()
-    added = 0
     with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
-        for name in filenames:
-            fp = base / name
-            if fp.exists():
-                zf.write(fp, arcname=name)
-                added += 1
-    return buf.getvalue() if added else None
+        for name, text in files.items():
+            zf.writestr(name, text)
+    return buf.getvalue()
 
 
 def build_action_plan(df: pd.DataFrame) -> pd.DataFrame:
@@ -1107,26 +1091,20 @@ def main() -> None:
                     ledger = build_loss_ledger(df, baseline_tph, physics_summary, op_mode)
                     st.session_state["ledger"] = ledger
 
-                # v8.08: save the full report bundle to the output folder chosen in
-                # the sidebar, automatically on Load/Refresh - no manual download.
+                # Build the report bundle IN MEMORY only. Nothing is written to the
+                # server filesystem; the visitor downloads it via the ZIP button.
                 try:
                     _df_for_reports = st.session_state.get("df", df)
-                    _out_dir = Path(output_dir_input) if output_dir_input else Path.cwd()
                     _action_df = build_action_plan(_df_for_reports)
                     _summary = build_summary(snap, ledger)
-                    _written = write_report_bundle(
-                        _out_dir, _df_for_reports, snap, ledger, _action_df, _summary,
+                    st.session_state["_reports_files"] = build_report_bundle(
+                        _df_for_reports, snap, ledger, _action_df, _summary,
                         op_mode, db_path_input,
                     )
-                    st.session_state["_reports_written"] = _written
-                    st.session_state["_reports_dir"] = str(_out_dir)
                     st.session_state.pop("_reports_error", None)
-                    st.success(
-                        f"Reports saved automatically to: {_out_dir}  ({len(_written)} files)"
-                    )
                 except Exception as _e:
                     st.session_state["_reports_error"] = str(_e)
-                    st.warning(f"Report auto-save failed: {_e}")
+                    st.warning(f"Report generation failed: {_e}")
 
             st.session_state.pop("advanced_sim_result", None)
             st.session_state["_load_seq"] = st.session_state.get("_load_seq", 0) + 1
@@ -1137,10 +1115,7 @@ def main() -> None:
     # Reports are written automatically on Load/Refresh. Offer them as a single ZIP
     # download. This replaces the native "Browse Output Folder" button, which cannot
     # open on a remote/cloud server (it would need a desktop on the host machine).
-    _zip_bytes = build_reports_zip(
-        st.session_state.get("_reports_dir") or output_dir_input,
-        st.session_state.get("_reports_written") or [],
-    )
+    _zip_bytes = build_reports_zip(st.session_state.get("_reports_files") or {})
     st.sidebar.download_button(
         "Download all reports (ZIP)",
         data=_zip_bytes or b"",
@@ -1150,7 +1125,7 @@ def main() -> None:
         disabled=_zip_bytes is None,
         use_container_width=True,
         help=(
-            "Load a database first; the reports are generated automatically, "
+            "Load a database first; the reports are prepared in memory, "
             "then this button downloads all of them in one ZIP file."
             if _zip_bytes is None
             else "Download all generated reports in one ZIP file."
@@ -1939,18 +1914,19 @@ def main() -> None:
             mime="application/json",
         )
 
-        # v8.08: the bundle is written automatically on Load/Refresh (see the load
-        # handler). Here we only show where it went and offer a ZIP download.
+        # Reports are generated in memory on Load/Refresh; nothing is written to disk.
         if st.session_state.get("_reports_error"):
-            st.error(f"Report auto-save failed: {st.session_state['_reports_error']}")
-        elif st.session_state.get("_reports_written"):
-            _wdir = st.session_state.get("_reports_dir", str(output_dir))
-            _files = st.session_state["_reports_written"]
-            st.caption(f"Saved on last Load/Refresh: {_wdir}  ({len(_files)} files)")
-            with st.expander("Saved report files", expanded=False):
+            st.error(f"Report generation failed: {st.session_state['_reports_error']}")
+        elif st.session_state.get("_reports_files"):
+            _files = st.session_state["_reports_files"]
+            st.caption(
+                f"Generated on last Load/Refresh — {len(_files)} files "
+                "(nothing written to the server)"
+            )
+            with st.expander("Generated report files", expanded=False):
                 for _fname in _files:
                     st.write(f"• {_fname}")
-            _zip_bytes_main = build_reports_zip(_wdir, _files)
+            _zip_bytes_main = build_reports_zip(_files)
             if _zip_bytes_main is not None:
                 st.download_button(
                     "Download all reports (ZIP)",

@@ -5,8 +5,8 @@ Flight Data Recorder (FDR) analytics dashboard for haulage operations.
 ## What it does
 Upload a SQLite `.db` export, click **Load / Refresh**, and the app renders five
 analysis tabs (Operational Truth, Loss Ledger, Recovery Simulator, Queue Transition
-Model, Safety & Export). On every load it automatically writes a report bundle
-(CSV/JSON) to the `output/` folder and offers a ZIP download.
+Model, Safety & Export). On every load it builds a report bundle (CSV/JSON) in
+memory and offers a ZIP download; nothing is written to the server filesystem.
 
 ## Run locally
 ```bash

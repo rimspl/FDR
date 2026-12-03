@@ -118,6 +118,15 @@ def perform_forensic_handshake(
     df = df.copy()
     existing_cols = df.columns.tolist()
 
+    # sync_ratio is a DERIVED model feature, not a raw DB column. Derive it from
+    # measured columns (same formula as standardize_model_inputs) so the handshake
+    # does not falsely report it as "missing from DB".
+    if "sync_ratio" not in df.columns and {"Shovel_Leakage_Mins", "load_time"}.issubset(df.columns):
+        leakage = pd.to_numeric(df["Shovel_Leakage_Mins"], errors="coerce").fillna(0.0)
+        load = pd.to_numeric(df["load_time"], errors="coerce").fillna(0.0)
+        df["sync_ratio"] = leakage / (load + 0.1)
+        existing_cols = df.columns.tolist()
+
     # Check for Physics presence in model
     # v6.03: Only check TRUE physics pillars (payload, cycle_time, total_cycle_time)
     # 'speed' and 'theoretical_time_min' are behavioral/kinetic - excluded from forensics detection
