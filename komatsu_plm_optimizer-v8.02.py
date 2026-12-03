@@ -424,16 +424,42 @@ def build_operational_cycle_breakdown(df: pd.DataFrame, physics_summary: dict = 
     return bd_df, metrics
 
 
+_DATE_LO = np.datetime64("1970-01-01T00:00:00", "s")
+_DATE_HI = np.datetime64("2100-12-31T23:59:59", "s")
+
+
+def _safe_datetime_series(values, index=None, **kwargs) -> pd.Series:
+    """Parse timestamps without ever overflowing pandas' datetime range.
+
+    Second resolution is used because it can represent any real-world date, so a
+    dirty far-future value (e.g. a year-9999 sentinel) cannot overflow the
+    nanosecond dtype during ``fillna``/``floor``. Unparseable or implausible
+    values become NaT, i.e. they are treated as missing rather than invented.
+    """
+    if index is None:
+        index = getattr(values, "index", None)
+    empty = pd.Series(pd.NaT, index=index, dtype="datetime64[s]")
+    try:
+        parsed = pd.to_datetime(values, errors="coerce", **kwargs)
+    except Exception:
+        return empty
+    if isinstance(parsed, pd.DatetimeIndex):
+        parsed = pd.Series(parsed, index=index)
+    try:
+        parsed = parsed.astype("datetime64[s]")
+    except Exception:
+        return empty
+    mask = parsed.notna() & (parsed >= _DATE_LO) & (parsed <= _DATE_HI)
+    return parsed.where(mask)
+
+
 def _parse_first_available_dates(df: pd.DataFrame, candidates: list[str]) -> pd.Series:
-    parsed = pd.Series(pd.NaT, index=df.index, dtype="datetime64[ns]")
+    parsed = pd.Series(pd.NaT, index=df.index, dtype="datetime64[s]")
     for candidate in candidates:
         if candidate not in df.columns:
             continue
-        raw_values = df[candidate]
         for kwargs in ({}, {"dayfirst": True}):
-            trial = pd.to_datetime(raw_values, errors="coerce", **kwargs)
-            if isinstance(trial, pd.DatetimeIndex):
-                trial = pd.Series(trial, index=df.index)
+            trial = _safe_datetime_series(df[candidate], df.index, **kwargs)
             parsed = parsed.fillna(trial)
             if parsed.notna().all():
                 return parsed
@@ -1207,7 +1233,7 @@ def main() -> None:
         b4.metric("Operational Hours", f"{snap['operational_hours']:,.0f} hrs")
 
         if "Event_Timestamp" in df.columns:
-            ts = pd.to_datetime(df["Event_Timestamp"], errors="coerce")
+            ts = _safe_datetime_series(df["Event_Timestamp"], df.index)
             hourly = pd.DataFrame({"ts": ts, "tph": df["predicted_tph"]}).dropna()
             if not hourly.empty:
                 hourly["hour"] = hourly["ts"].dt.floor("h")
@@ -1423,7 +1449,13 @@ def main() -> None:
                 st.plotly_chart(fig_full_cycle, use_container_width=True)
 
         with pie_col2:
-            truck_day_breakdown, truck_day_meta = build_24_hour_truck_day_breakdown(df, untracked_inputs, physics_summary, op_mode)
+            try:
+                truck_day_breakdown, truck_day_meta = build_24_hour_truck_day_breakdown(df, untracked_inputs, physics_summary, op_mode)
+            except Exception as _e:
+                # One dirty date must never take down the whole dashboard.
+                truck_day_breakdown = pd.Series(dtype=float)
+                truck_day_meta = {"truck_days": 0, "valid_days": 0, "excluded_days": 0, "clipped_days": 0}
+                st.caption(f"24-hour truck-day breakdown unavailable for this file: {_e}")
             if not truck_day_breakdown.empty:
                 truck_day_breakdown = truck_day_breakdown[truck_day_breakdown > 0]
                 fig_24h = px.pie(
@@ -1533,7 +1565,7 @@ def main() -> None:
 
                 st.markdown("#### Fuel Lost by Shift")
                 if 'Event_Timestamp' in df.columns:
-                    ts = pd.to_datetime(df['Event_Timestamp'], errors='coerce')
+                    ts = _safe_datetime_series(df['Event_Timestamp'], df.index)
                     df_shifts = df.copy()
                     df_shifts['hour'] = ts.dt.hour
 

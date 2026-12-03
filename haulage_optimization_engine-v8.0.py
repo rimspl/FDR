@@ -543,8 +543,13 @@ def build_markov_transition_model(df: pd.DataFrame) -> dict:
 
     work_df = df.copy()
     if "Event_Timestamp" in work_df.columns:
-        work_df["_ts"] = pd.to_datetime(work_df["Event_Timestamp"], errors="coerce")
-        work_df = work_df.sort_values("_ts", na_position="last").drop(columns=["_ts"])
+        try:
+            work_df["_ts"] = pd.to_datetime(work_df["Event_Timestamp"], errors="coerce")
+            work_df = work_df.sort_values("_ts", na_position="last").drop(columns=["_ts"])
+        except Exception:
+            # A dirty/out-of-range timestamp must not break the Markov tab; skip
+            # the chronological sort and continue with the original order.
+            work_df = df.copy()
 
     states, state_source = _build_queue_state_series(work_df)
     states = states.fillna("Unknown")
